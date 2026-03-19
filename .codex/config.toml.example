@@ -1,0 +1,4 @@
+[mcp_servers.cockpit]
+command = "python3"
+args = ["-m", "cockpit.mcp_server"]
+env_vars = ["COCKPIT_STATE_DB", "COCKPIT_SESSION_KEY"]

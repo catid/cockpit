@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cockpit"
+version = "0.1.0"
+description = "Linux terminal operations cockpit for supervising remote tmux sessions with paired Codex agents."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [
+  {name = "OpenAI Codex"},
+]
+dependencies = [
+  "PyYAML>=6.0",
+  "typer>=0.12,<1.0",
+  "fastmcp>=2.2.0",
+  "pexpect>=4.9.0",
+  "playwright>=1.52.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+cockpit = "cockpit.cli:main"
+
+[tool.setuptools]
+packages = ["cockpit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

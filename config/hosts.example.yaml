@@ -1,0 +1,12 @@
+hosts:
+  - alias: ai
+  - alias: build
+  - alias: lab
+
+accounts:
+  - key: primary
+    email: primary@example.com
+    password: change-me
+  - key: backup
+    email: backup@example.com
+    password: change-me
