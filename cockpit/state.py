@@ -125,6 +125,7 @@ class CockpitState:
                     host_alias TEXT PRIMARY KEY REFERENCES hosts(alias) ON DELETE CASCADE,
                     selected_session_key TEXT,
                     focus_mode TEXT NOT NULL,
+                    auto_wake_enabled INTEGER NOT NULL DEFAULT 1,
                     last_poll_ok_at TEXT,
                     last_poll_error TEXT,
                     reconnect_count INTEGER NOT NULL DEFAULT 0,
@@ -186,6 +187,7 @@ class CockpitState:
             self._ensure_column(conn, "remote_sessions", "last_account_rotation_reason", "TEXT")
             self._ensure_column(conn, "remote_sessions", "last_exhaustion_signature", "TEXT")
             self._ensure_column(conn, "remote_sessions", "last_exhaustion_account_key", "TEXT")
+            self._ensure_column(conn, "host_runtime", "auto_wake_enabled", "INTEGER NOT NULL DEFAULT 1")
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, sql_type: str) -> None:
         columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -239,8 +241,8 @@ class CockpitState:
                 )
                 conn.execute(
                     """
-                    INSERT INTO host_runtime (host_alias, selected_session_key, focus_mode, last_poll_ok_at, last_poll_error, reconnect_count, updated_at)
-                    VALUES (?, NULL, ?, NULL, NULL, 0, ?)
+                    INSERT INTO host_runtime (host_alias, selected_session_key, focus_mode, auto_wake_enabled, last_poll_ok_at, last_poll_error, reconnect_count, updated_at)
+                    VALUES (?, NULL, ?, 1, NULL, NULL, 0, ?)
                     ON CONFLICT(host_alias) DO NOTHING
                     """,
                     (host.alias, FocusMode.AGENT.value, dt_to_str(timestamp)),
@@ -441,36 +443,49 @@ class CockpitState:
         *,
         selected_session_key: str | None | object = _UNCHANGED,
         focus_mode: FocusMode | object = _UNCHANGED,
+        auto_wake_enabled: bool | object = _UNCHANGED,
         poll_ok: bool | None = None,
         poll_error: str | None = None,
         reconnect_delta: int = 0,
     ) -> None:
-        current = self.get_host_runtime(host_alias)
         timestamp = utc_now()
-        next_selected = current.selected_session_key if selected_session_key is _UNCHANGED else selected_session_key
-        next_focus_mode = current.focus_mode if focus_mode is _UNCHANGED else focus_mode
         with self.transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO host_runtime (host_alias, selected_session_key, focus_mode, last_poll_ok_at, last_poll_error, reconnect_count, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(host_alias) DO UPDATE SET
-                    selected_session_key=excluded.selected_session_key,
-                    focus_mode=excluded.focus_mode,
-                    last_poll_ok_at=excluded.last_poll_ok_at,
-                    last_poll_error=excluded.last_poll_error,
-                    reconnect_count=excluded.reconnect_count,
-                    updated_at=excluded.updated_at
+                INSERT INTO host_runtime (host_alias, selected_session_key, focus_mode, auto_wake_enabled, last_poll_ok_at, last_poll_error, reconnect_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(host_alias) DO NOTHING
                 """,
                 (
                     host_alias,
-                    next_selected,
-                    next_focus_mode.value,
-                    dt_to_str(timestamp if poll_ok else current.last_poll_ok_at),
-                    poll_error,
-                    current.reconnect_count + reconnect_delta,
+                    None,
+                    FocusMode.AGENT.value,
+                    1,
+                    None,
+                    None,
+                    0,
                     dt_to_str(timestamp),
                 ),
+            )
+            row = conn.execute("SELECT * FROM host_runtime WHERE host_alias = ?", (host_alias,)).fetchone()
+            reconnect_count = int(row["reconnect_count"]) if row else 0
+            updates: dict[str, Any] = {"updated_at": dt_to_str(timestamp)}
+            if selected_session_key is not _UNCHANGED:
+                updates["selected_session_key"] = selected_session_key
+            if focus_mode is not _UNCHANGED:
+                updates["focus_mode"] = focus_mode.value
+            if auto_wake_enabled is not _UNCHANGED:
+                updates["auto_wake_enabled"] = int(bool(auto_wake_enabled))
+            if poll_ok:
+                updates["last_poll_ok_at"] = dt_to_str(timestamp)
+            if poll_ok is not None or poll_error is not None:
+                updates["last_poll_error"] = poll_error
+            if reconnect_delta:
+                updates["reconnect_count"] = reconnect_count + reconnect_delta
+            assignments = ", ".join(f"{column} = ?" for column in updates)
+            conn.execute(
+                f"UPDATE host_runtime SET {assignments} WHERE host_alias = ?",
+                (*updates.values(), host_alias),
             )
 
     def get_host_runtime(self, host_alias: str) -> HostRuntimeState:
@@ -481,6 +496,7 @@ class CockpitState:
             host_alias=row["host_alias"],
             selected_session_key=row["selected_session_key"],
             focus_mode=FocusMode(row["focus_mode"]),
+            auto_wake_enabled=bool(row["auto_wake_enabled"]),
             last_poll_ok_at=str_to_dt(row["last_poll_ok_at"]),
             last_poll_error=row["last_poll_error"],
             reconnect_count=int(row["reconnect_count"]),

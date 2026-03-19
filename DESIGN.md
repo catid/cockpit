@@ -89,6 +89,11 @@ Every remote session has a write-lock state:
 - focus top viewer pane -> write owner becomes `human`
 - focus bottom Codex pane -> write owner becomes `agent`
 
+`F5` toggles the supervisor auto-wake loop for the currently selected host:
+
+- enabled -> idle local supervisors may be nudged after the configured timeout
+- disabled -> idle nudges are suppressed for that host and the outer status line reports `Wake off` in red
+
 Changing hosts preserves the operator's current top/bottom focus mode across hosts. If the operator was focused on the remote pane, Cockpit relinquishes human ownership on the previously selected host and transfers that human ownership to the newly selected host instead of leaving a hidden background host blocked.
 When focus stays `remote`, changing sessions on the same host transfers human ownership to the newly selected session instead of leaving it on the old one.
 Session selection wraps within the host-local ordered session list, so moving backward from the first session selects the last session while keeping the same remote-focus ownership semantics.
@@ -158,10 +163,12 @@ Files written there include:
 - `actions.jsonl`
 
 Codex launches in that directory, so `codex resume --last` can recover prior context by working directory.
-The local agent is prompted as a supervisor for the remote `codex` session, not as a peer worker, so the default behavior is to keep the remote session healthy and moving instead of redoing the engineering work locally.
+The local agent is prompted as a cheap supervisor for the remote `codex` session, not as a peer worker, so the default behavior is to trust the remote worker, keep it healthy, and keep it moving instead of redoing the engineering work locally.
+The local supervisor model is configurable with top-level `local_agent_model` and defaults to `gpt-5.4-mini`; the remote launch recipe remains on `gpt-5.4`.
 The per-agent policy also gives the local supervisor an explicit remote launch recipe: relaunch remote `codex` with `--dangerously-bypass-approvals-and-sandbox` so elevated commands and other shell actions are not stalled on approval prompts.
 The local Codex pane itself is launched with the same dangerous-bypass flag so the supervisor is not slowed down by approval prompts while repairing the remote session.
-The supervisor also keeps an idle timer for each local Codex pane. After 30 seconds of unchanged prompt-state output, it injects a short supervisory nudge telling that agent to review the paired remote terminal and keep it moving. That timer resets if the human is focused on the local Codex pane or if the local agent has not yet returned to a prompt.
+For remote auth repair, the primary path is a structured MCP tool that copies the selected local account auth file to remote `~/.codex/auth.json`. Browser login is only a fallback if the copied auth is rejected.
+The supervisor also keeps an idle timer for each local Codex pane. After 30 seconds of unchanged prompt-state output, it injects a short supervisory nudge telling that agent to review the paired remote terminal, trust the remote worker to be smarter on the main task, and keep it moving instead of waiting for user input by default. That timer resets on real local activity, if the local agent has not yet returned to a prompt, or while the remote Codex pane still looks actively busy. The outer tmux status line reports this state as `Wake remote`.
 
 ### Agent homes and Google accounts
 

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 from cockpit.models import FocusMode, HardwareConfig, HostConfig, HostRuntimeState, HostTransport
 from cockpit.prompt_state import PromptState, prompt_state_from_text
-from cockpit.supervisor import AGENT_IDLE_NUDGE_PROMPT, REMOTE_HISTORY_LIMIT, CockpitSupervisor, SupervisorContext, agent_placeholder_text, summarize_poll_error, viewer_placeholder_text
+from cockpit.snapshot import update_snapshot
+from cockpit.supervisor import AGENT_IDLE_NUDGE_PROMPT, REMOTE_HISTORY_LIMIT, WAKE_OFF_STATUS, CockpitSupervisor, SupervisorContext, agent_placeholder_text, summarize_poll_error, viewer_placeholder_text
 from cockpit.tmux_remote import DEFAULT_MANAGED_SESSION_NAME, RemoteTmuxAdapter, RemoteTmuxError, ssh_option_args
 from tests.test_state_and_locks import make_session, make_state
 
@@ -132,6 +133,39 @@ def test_capture_pane_uses_full_history_when_unbounded() -> None:
 
     assert output == "full history"
     assert calls == [["capture-pane", "-p", "-t", "%1", "-S", "-", "-E", "-"]]
+
+
+def test_install_auth_json_writes_auth_file_via_remote_shell() -> None:
+    adapter = RemoteTmuxAdapter(_host("ai"))
+    calls: list[tuple[list[str], str | None]] = []
+
+    async def fake_run_command(command: list[str], *, stdin_text: str | None = None) -> str:
+        calls.append((command, stdin_text))
+        return "/home/test/.codex/auth.json\n"
+
+    adapter._run_command = fake_run_command  # type: ignore[method-assign]
+
+    result = asyncio.run(adapter.install_auth_json('{"token":"abc"}\n'))
+
+    assert result == {
+        "ok": True,
+        "remote_auth_path": "/home/test/.codex/auth.json",
+        "bytes": len('{"token":"abc"}\n'.encode("utf-8")),
+    }
+    assert len(calls) == 1
+    assert calls[0][1] == '{"token":"abc"}\n'
+    assert calls[0][0][:10] == [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ForwardAgent=yes",
+        "ai",
+    ]
 
 
 def test_capture_settled_snapshot_expands_history_limit_and_reads_full_history(tmp_path) -> None:
@@ -507,6 +541,66 @@ def test_idle_agent_nudge_resets_while_agent_has_not_returned_to_prompt(tmp_path
     assert supervisor._agent_idle[session.session_key].last_changed_at >= past
 
 
+def test_idle_agent_nudge_skips_when_remote_codex_is_still_busy(tmp_path) -> None:
+    state = make_state(tmp_path)
+    session = make_session("ai", "$1", "trainer")
+    state.upsert_remote_session(session)
+    host = state.get_host_config("ai")
+    assert host is not None
+    state.set_selected_host("ai")
+    state.set_selected_session("ai", session.session_key)
+    remote_text = """• Training is still compute-bound during eval, not idle.
+
+◦ Working (14m 16s • esc to interrupt) · 3 background terminals running · /ps to view · /stop to close
+
+› Use /skills to list available skills
+"""
+    snapshot = update_snapshot(None, session.session_key, remote_text)
+    snapshot = update_snapshot(snapshot, session.session_key, remote_text)
+    state.save_snapshot(snapshot)
+
+    class FakeAgentManager:
+        def __init__(self) -> None:
+            self.prompt_calls: list[tuple[str, str]] = []
+
+        def get_agent_pane(self, _record):
+            return SimpleNamespace(dead=False, current_command="python3")
+
+        def capture_agent_text(self, _record, *, lines: int = 200) -> str:
+            return "› "
+
+        def capture_agent_prompt_state(self, _record, *, lines: int = 120) -> PromptState:
+            return PromptState(mode="codex", prompt_text="›", prompt_block="›")
+
+        def send_supervisor_prompt(self, record, prompt: str):
+            self.prompt_calls.append((record.session_key, prompt))
+            return {"pane_id": "%agent", "buffer_name": "buf", "bytes": len(prompt)}
+
+    agent_manager = FakeAgentManager()
+    record = SimpleNamespace(session_key=session.session_key, current_account_key="primary")
+    state.get_agent_record = lambda session_key: record if session_key == session.session_key else None  # type: ignore[assignment]
+    context = SupervisorContext(
+        config=SimpleNamespace(),
+        state=state,
+        outer_tmux=SimpleNamespace(),
+        viewer_tmux=SimpleNamespace(),
+        locks=SimpleNamespace(),
+        agent_manager=agent_manager,
+    )
+    supervisor = CockpitSupervisor(context)
+    past = datetime.now(timezone.utc) - timedelta(seconds=31)
+    supervisor._agent_idle[session.session_key] = SimpleNamespace(  # type: ignore[assignment]
+        last_capture_hash=sha1("› ".encode("utf-8")).hexdigest(),
+        last_changed_at=past,
+        last_nudged_at=None,
+    )
+
+    supervisor.maybe_nudge_idle_agent(host, session, agent_text="› ")
+
+    assert agent_manager.prompt_calls == []
+    assert supervisor._agent_idle_status[session.session_key] == "Wake remote"
+
+
 def test_refresh_outer_status_line_uses_selected_session_wake_countdown(tmp_path) -> None:
     state = make_state(tmp_path)
     session = make_session("ai", "$1", "trainer")
@@ -536,6 +630,89 @@ def test_refresh_outer_status_line_uses_selected_session_wake_countdown(tmp_path
     supervisor.refresh_outer_status_line()
 
     assert outer.calls == [("cockpit", "@cockpit_wake", "Wake 18s")]
+
+
+def test_refresh_outer_status_line_reports_wake_off_when_disabled(tmp_path) -> None:
+    state = make_state(tmp_path)
+    session = make_session("ai", "$1", "trainer")
+    state.upsert_remote_session(session)
+    state.set_selected_host("ai")
+    state.set_selected_session("ai", session.session_key)
+    state.update_host_runtime("ai", auto_wake_enabled=False)
+
+    class FakeOuter:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, str]] = []
+
+        def set_option(self, target: str, name: str, value: str, *, window: bool = False, global_option: bool = False) -> None:
+            self.calls.append((target, name, value))
+
+    outer = FakeOuter()
+    context = SupervisorContext(
+        config=SimpleNamespace(outer_tmux_session="cockpit"),
+        state=state,
+        outer_tmux=outer,
+        viewer_tmux=SimpleNamespace(),
+        locks=SimpleNamespace(),
+        agent_manager=SimpleNamespace(),
+    )
+    supervisor = CockpitSupervisor(context)
+    supervisor._agent_idle_status[session.session_key] = "Wake 18s"
+
+    supervisor.refresh_outer_status_line()
+
+    assert outer.calls == [("cockpit", "@cockpit_wake", WAKE_OFF_STATUS)]
+
+
+def test_idle_agent_nudge_disabled_stops_prompts_and_resets_timer(tmp_path) -> None:
+    state = make_state(tmp_path)
+    session = make_session("ai", "$1", "trainer")
+    state.upsert_remote_session(session)
+    state.update_host_runtime("ai", auto_wake_enabled=False)
+    host = state.get_host_config("ai")
+    assert host is not None
+
+    class FakeAgentManager:
+        def __init__(self) -> None:
+            self.prompt_calls: list[tuple[str, str]] = []
+
+        def get_agent_pane(self, _record):
+            return SimpleNamespace(dead=False, current_command="python3")
+
+        def capture_agent_text(self, _record, *, lines: int = 200) -> str:
+            return "› "
+
+        def capture_agent_prompt_state(self, _record, *, lines: int = 120) -> PromptState:
+            return PromptState(mode="codex", prompt_text="›", prompt_block="›")
+
+        def send_supervisor_prompt(self, record, prompt: str):
+            self.prompt_calls.append((record.session_key, prompt))
+            return {"pane_id": "%agent", "buffer_name": "buf", "bytes": len(prompt)}
+
+    agent_manager = FakeAgentManager()
+    record = SimpleNamespace(session_key=session.session_key, current_account_key="primary")
+    state.get_agent_record = lambda session_key: record if session_key == session.session_key else None  # type: ignore[assignment]
+    context = SupervisorContext(
+        config=SimpleNamespace(),
+        state=state,
+        outer_tmux=SimpleNamespace(),
+        viewer_tmux=SimpleNamespace(),
+        locks=SimpleNamespace(),
+        agent_manager=agent_manager,
+    )
+    supervisor = CockpitSupervisor(context)
+    past = datetime.now(timezone.utc) - timedelta(seconds=31)
+    supervisor._agent_idle[session.session_key] = SimpleNamespace(  # type: ignore[assignment]
+        last_capture_hash=sha1("› ".encode("utf-8")).hexdigest(),
+        last_changed_at=past,
+        last_nudged_at=None,
+    )
+
+    supervisor.maybe_nudge_idle_agent(host, session, agent_text="› ")
+
+    assert agent_manager.prompt_calls == []
+    assert supervisor._agent_idle_status[session.session_key] == WAKE_OFF_STATUS
+    assert supervisor._agent_idle[session.session_key].last_changed_at >= past
 
 
 def test_poll_host_still_nudges_known_local_agent_when_remote_discovery_fails(tmp_path, monkeypatch) -> None:

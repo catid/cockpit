@@ -139,6 +139,7 @@ Helper scripts are also provided:
 - `F2`: next remote tmux session on current host
 - `Shift-F2`: previous remote tmux session
 - `F3`: toggle focus between remote viewer and Codex agent
+- `F5`: toggle supervisor auto-wake on or off for the currently selected host
 - `F12`: tear the whole cockpit down, equivalent to `cockpit down`
 
 Changing hosts keeps the same top/bottom focus mode across hosts. If you switch hosts while the remote pane is focused, human write ownership is relinquished on the old host and transferred to the newly selected host's remote session instead of staying attached to a hidden background host.
@@ -146,6 +147,7 @@ While focus is on the remote pane, changing sessions with `F2` transfers human w
 Session cycling wraps within the current host, so `Shift-F2` on the first session moves to the last session and preserves remote focus ownership.
 If you switch to a host that currently has no remote sessions while remote focus is active, Cockpit keeps that empty host selected in remote focus and automatically claims the first returning session for the operator.
 `F3` also works on an empty selected host: it toggles between the top and bottom placeholder panes and controls whether a later returning session comes back `blocked` for the operator or `ready` for the agent.
+`F5` toggles the local supervisor wakeup loop for the currently selected host only. When it is off, idle nudges are suppressed for that host, the setting persists across restart, and the status line shows `Wake off` in red.
 
 Equivalent CLI controls:
 
@@ -154,6 +156,7 @@ Equivalent CLI controls:
 - `cockpit ctl next-session`
 - `cockpit ctl previous-session`
 - `cockpit ctl toggle-focus`
+- `cockpit ctl toggle-wake`
 - `cockpit down`
 
 ## Layout and Runtime
@@ -188,7 +191,7 @@ Cockpit's SSH transport defaults to `ForwardAgent=yes`, so the visible remote tm
 
 ## Codex and MCP
 
-Each agent launches Codex with model `gpt-5.4` and injects the Cockpit MCP server definition at launch time. The example config snippet in [`.codex/config.toml.example`](/home/catid/commander/.codex/config.toml.example) is useful if you want the same server configured explicitly for manual sessions.
+Each local supervisor agent launches Codex with model `gpt-5.4-mini` by default and injects the Cockpit MCP server definition at launch time. You can override that with top-level `local_agent_model:` in the config if you want an even cheaper or stronger local supervisor. The example config snippet in [`.codex/config.toml.example`](/home/catid/commander/.codex/config.toml.example) is useful if you want the same server configured explicitly for manual sessions.
 
 Each remote session also gets:
 
@@ -226,10 +229,10 @@ Agent-local files include:
 - `memory.md`
 - `audit_tail.json`
 
-The local agent is intentionally framed as a supervisor for the remote `codex` session, not a second engineer duplicating the task. By default it should monitor, nudge, relaunch, or re-authenticate the remote session and otherwise stay out of the way.
+The local agent is intentionally framed as a cheap supervisor for the remote `codex` session, not a second engineer duplicating the task. By default it should trust the remote worker to be better at the main task, monitor it, nudge it, relaunch it, or re-authenticate it, and otherwise stay out of the way.
 When it relaunches remote `codex`, the written policy now tells it to use `codex resume --last --model gpt-5.4 --dangerously-bypass-approvals-and-sandbox` first, and to treat approval-gated remote launches as a misconfiguration to repair.
 The local Codex pane now launches with the same dangerous-bypass flag, so the local supervisor itself is not stalled on approval prompts either.
-If a local Codex supervisor has been idle at a prompt for 30 seconds, Cockpit nudges it to review the paired remote terminal and keep the session moving. That idle timer resets while the operator is on that local Codex pane or while the local agent has not yet returned to a prompt.
+If a local Codex supervisor has been idle at a prompt for 30 seconds, Cockpit nudges it to review the paired remote terminal and keep the session moving instead of waiting for user input by default. That idle timer resets on real local activity, while the local agent has not yet returned to a prompt, or while the remote Codex pane still advertises itself as actively working. The tmux status line shows this as `Wake remote`.
 
 The MCP surface is session-scoped and includes:
 
@@ -247,6 +250,9 @@ The MCP surface is session-scoped and includes:
   - useful for cases like `CTRL_U` followed by `codex` and Enter
 - `approve_prompt()`
   - answers numbered or `y/n` approval prompts directly
+- `install_remote_auth()`
+  - copies the selected local account `auth.json` to remote `~/.codex/auth.json`
+  - this is the default remote re-auth path before any browser login fallback
 - `send_keys()`
 - `interrupt()`
 - `clear_scrollback()`

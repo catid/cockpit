@@ -115,6 +115,7 @@ class HostRuntimeState:
     host_alias: str
     selected_session_key: str | None = None
     focus_mode: FocusMode = FocusMode.AGENT
+    auto_wake_enabled: bool = True
     last_poll_ok_at: datetime | None = None
     last_poll_error: str | None = None
     reconnect_count: int = 0
@@ -169,6 +170,7 @@ class CockpitConfig:
     hosts: list[HostConfig]
     paths: AppPaths
     accounts: list[GoogleAccountConfig] = field(default_factory=list)
+    local_agent_model: str = "gpt-5.4-mini"
     poll_interval_s: float = 2.0
     outer_tmux_session: str = "cockpit"
     outer_tmux_socket: str = "cockpit-outer"

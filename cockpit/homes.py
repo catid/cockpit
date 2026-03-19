@@ -22,6 +22,11 @@ def account_auth_path(paths: AppPaths, account_key: str) -> Path:
     return account_codex_dir(paths, account_key) / "auth.json"
 
 
+def account_auth_path_for_data_dir(data_dir: Path, account_key: str) -> Path:
+    safe_key = _safe_key(account_key)
+    return data_dir / "accounts" / safe_key / "home" / ".codex" / "auth.json"
+
+
 def agent_home(paths: AppPaths, session_key: str) -> Path:
     return paths.homes_dir / _safe_key(session_key)
 

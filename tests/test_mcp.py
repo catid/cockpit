@@ -20,6 +20,7 @@ from tests.test_state_and_locks import make_session
 class FakeAdapter:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | list[str]]] = []
+        self.installed_auth_json: str | None = None
 
     async def send_text(self, pane_id: str, text: str):
         self.calls.append((pane_id, text))
@@ -36,6 +37,10 @@ class FakeAdapter:
     async def clear_history(self, pane_id: str):
         self.calls.append((pane_id, "clear_history"))
         return {"pane_id": pane_id, "cleared": True}
+
+    async def install_auth_json(self, auth_json: str):
+        self.installed_auth_json = auth_json
+        return {"ok": True, "remote_auth_path": "/home/test/.codex/auth.json", "bytes": len(auth_json.encode("utf-8"))}
 
 
 class FakeViewerTmux:
@@ -295,6 +300,37 @@ def test_mcp_clear_scrollback_uses_remote_tmux_clear_history(tmp_path: Path) -> 
     assert result["ok"] is True
     assert result["cleared"] is True
     assert fake.calls == [("%1", "clear_history")]
+
+
+def test_mcp_install_remote_auth_copies_selected_local_account(tmp_path: Path) -> None:
+    state, controller = make_controller(tmp_path)
+    fake = FakeAdapter()
+    controller.host_adapter = lambda _state: fake  # type: ignore[assignment]
+    state.update_session_account("ai:$1", "primary", reason="selected for remote auth")
+    auth_path = tmp_path / "accounts" / "primary" / "home" / ".codex" / "auth.json"
+    auth_path.parent.mkdir(parents=True, exist_ok=True)
+    auth_path.write_text('{"provider":"chatgpt","token":"abc"}\n')
+
+    result = asyncio.run(controller.install_remote_auth())
+
+    assert result["ok"] is True
+    assert result["transport"] == "remote-auth-sync"
+    assert result["account_key"] == "primary"
+    assert result["session_key"] == "ai:$1"
+    assert result["source_auth_path"] == str(auth_path)
+    assert result["remote_auth_path"] == "/home/test/.codex/auth.json"
+    assert fake.installed_auth_json == '{"provider":"chatgpt","token":"abc"}\n'
+
+
+def test_mcp_install_remote_auth_reports_missing_local_auth_file(tmp_path: Path) -> None:
+    state, controller = make_controller(tmp_path)
+    state.update_session_account("ai:$1", "primary", reason="selected for remote auth")
+
+    result = asyncio.run(controller.install_remote_auth())
+
+    assert result["ok"] is False
+    assert result["account_key"] == "primary"
+    assert "local auth file missing" in result["reason"]
 
 
 def test_mcp_write_blocked_when_operator_owns_pane(tmp_path: Path) -> None:

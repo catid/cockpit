@@ -17,6 +17,7 @@ from cockpit.homes import account_home, ensure_agent_home
 from cockpit.inventory import ordered_host_aliases
 from cockpit.locks import WriteLockManager
 from cockpit.models import AgentRecord, FocusMode, HostConfig, HostTransport, RemoteSessionInfo, RetryState, WriteOwner
+from cockpit.prompt_state import prompt_state_from_text
 from cockpit.retry import BackoffPolicy
 from cockpit.snapshot import update_snapshot
 from cockpit.state import CockpitState
@@ -27,10 +28,12 @@ from cockpit.tmux_remote import DEFAULT_MANAGED_SESSION_NAME, MANAGED_SESSION_PR
 ACCOUNT_ROTATION_BACKOFF = BackoffPolicy(min_delay_s=1.0, max_delay_s=30.0, factor=2.0)
 REMOTE_HISTORY_LIMIT = 50_000
 AGENT_IDLE_NUDGE_AFTER_S = 30.0
+WAKE_OFF_STATUS = "#[fg=red]Wake off#[default]"
 AGENT_IDLE_NUDGE_PROMPT = (
     "Review the paired remote terminal now and keep it moving. "
     "Use capture_prompt() or session_status() first. "
-    "If remote codex is active, supervise briefly and avoid redoing the task locally. "
+    "Assume the remote codex worker is smarter on the main task, so supervise briefly and avoid redoing the task locally. "
+    "Do not wait for user input by default; give the smallest useful nudge that keeps it working. "
     "If it is blocked on auth, tokens, approval, or sitting at a shell prompt, repair it and continue."
 )
 
@@ -595,11 +598,22 @@ class CockpitSupervisor:
             return "Wake working"
         return "Wake --"
 
+    def remote_prompt_state(self, session_key: str):
+        snapshot = self.context.state.get_snapshot(session_key)
+        if not snapshot:
+            return None
+        text = snapshot.last_normalized_capture or snapshot.last_settled_capture or snapshot.last_raw_capture
+        if not text:
+            return None
+        return prompt_state_from_text(text)
+
     def selected_wake_status(self) -> str:
         host_alias = self.context.state.get_selected_host()
         if not host_alias:
             return "Wake --"
         runtime = self.context.state.get_host_runtime(host_alias)
+        if not runtime.auto_wake_enabled:
+            return WAKE_OFF_STATUS
         if not runtime.selected_session_key:
             return "Wake --"
         return self._agent_idle_status.get(runtime.selected_session_key, "Wake --")
@@ -630,8 +644,18 @@ class CockpitSupervisor:
         capture_hash = sha1(text.encode("utf-8")).hexdigest()
         tracker = self._agent_idle.get(session.session_key)
         prompt_state = self.context.agent_manager.capture_agent_prompt_state(record, lines=120)
+        remote_prompt = self.remote_prompt_state(session.session_key)
+        runtime = self.context.state.get_host_runtime(host.alias)
+        if not runtime.auto_wake_enabled:
+            self.reset_idle_timer(session.session_key, capture_hash, now=now)
+            self.set_idle_status(session.session_key, WAKE_OFF_STATUS)
+            return
         if lock.owner == WriteOwner.HUMAN:
             self.set_idle_status(session.session_key, "Wake blocked")
+            return
+        if remote_prompt is not None and remote_prompt.busy:
+            self.reset_idle_timer(session.session_key, capture_hash, now=now)
+            self.set_idle_status(session.session_key, "Wake remote")
             return
         if prompt_state.mode not in {"codex", "shell"}:
             self.reset_idle_timer(session.session_key, capture_hash, now=now)

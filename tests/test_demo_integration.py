@@ -319,7 +319,9 @@ def test_up_repairs_dead_outer_panes_and_dead_supervisor(tmp_path: Path) -> None
         repaired_supervisor_panes = outer_tmux.list_panes(repaired_supervisor_target)
         assert len(repaired_supervisor_panes) == 1
         assert repaired_supervisor_panes[0].dead is False
-        assert repaired_supervisor_panes[0].pane_title == "cockpit-supervisor:run"
+        from cockpit.cli import SUPERVISOR_PANE_TITLE
+
+        assert repaired_supervisor_panes[0].pane_title == SUPERVISOR_PANE_TITLE
     finally:
         down(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir)
         state.close()

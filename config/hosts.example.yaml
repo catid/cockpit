@@ -1,3 +1,5 @@
+local_agent_model: gpt-5.4-mini
+
 hosts:
   - alias: ai
   - alias: build

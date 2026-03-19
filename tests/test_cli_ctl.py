@@ -126,14 +126,88 @@ def test_up_installs_f12_shutdown_binding_and_status_hint(tmp_path: Path) -> Non
         status_right = outer_tmux.run(
             ["show-options", "-t", config.outer_tmux_session, "status-right"],
         ).stdout.strip()
+        status_left = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "status-left"],
+        ).stdout.strip()
+        status_format = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "status-format[0]"],
+        ).stdout.strip()
+        mouse = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "mouse"],
+        ).stdout.strip()
+        current_format = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "window-status-current-format"],
+        ).stdout.strip()
+        inactive_format = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "window-status-format"],
+        ).stdout.strip()
+        current_style = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "window-status-current-style"],
+        ).stdout.strip()
+        inactive_style = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "window-status-style"],
+        ).stdout.strip()
+        status_style = outer_tmux.run(
+            ["show-options", "-t", config.outer_tmux_session, "status-style"],
+        ).stdout.strip()
         assert "F12 down" in status_right
+        assert "F5 wake" in status_right
         assert "@cockpit_wake" in status_right
+        assert "#[default]" in status_left
+        assert "#{W:" in status_format
+        assert "range=window|#{window_index}" in status_format
+        assert "window_active" in status_format
+        assert "colour214" in status_format
+        assert "__supervisor__" not in status_format
+        assert "on" in mouse
+        assert "colour214" in current_format
+        assert "#I:#W *" in current_format
+        assert "colour250" in inactive_format
+        assert "#I:#W   " in inactive_format
+        assert "default" in current_style
+        assert "default" in inactive_style
+        assert "bg=default" in status_style
 
         keys = outer_tmux.run(["list-keys", "-T", "root"]).stdout
+        assert "bind-key -T root F5" in keys
+        assert "toggle-wake" in keys
         assert "bind-key -T root F12" in keys
         assert "cockpit.cli down" in keys
     finally:
         down(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir)
+        env.teardown()
+
+
+def test_ctl_toggle_wake_persists_and_updates_tmux_status(tmp_path: Path) -> None:
+    root_dir = tmp_path / "root"
+    root_dir.mkdir()
+    env = DemoEnvironment(root_dir=root_dir, demo_dir=tmp_path / "demo")
+    env.reset()
+    config_path = env.write_config()
+    env.start_base_sessions()
+    config = load_config(root_dir, config_path=config_path, data_dir=env.state_dir)
+    outer_tmux = LocalTmux(socket_name=config.outer_tmux_socket)
+    state = CockpitState(config.paths.db_path)
+    state.initialize()
+    try:
+        up(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir, attach=False)
+        assert wait_until(lambda: outer_tmux.session_exists(config.outer_tmux_session))
+        assert state.get_host_runtime("demo-a").auto_wake_enabled is True
+        assert state.get_host_runtime("demo-b").auto_wake_enabled is True
+
+        result = run_ctl(root_dir, config_path, env.state_dir, "toggle-wake")
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert wait_until(lambda: fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-a").auto_wake_enabled) is False)
+        assert fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-b").auto_wake_enabled) is True
+        wake_option = outer_tmux.run(["show-options", "-t", config.outer_tmux_session, "@cockpit_wake"]).stdout.strip()
+        assert "#[fg=red]Wake off#[default]" in wake_option
+
+        result = run_ctl(root_dir, config_path, env.state_dir, "toggle-wake")
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert wait_until(lambda: fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-a").auto_wake_enabled) is True)
+    finally:
+        down(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir)
+        state.close()
         env.teardown()
 
 
@@ -176,6 +250,86 @@ def test_ctl_next_host_works_with_colon_window_names_via_cli_subprocess(tmp_path
         assert proc.returncode == 0, proc.stderr or proc.stdout
         assert state.get_selected_host() == "demo-b"
         assert active_window_name(outer_tmux, config.outer_tmux_session) == "host:demo-b"
+    finally:
+        down(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir)
+        state.close()
+        env.teardown()
+
+
+def test_next_host_can_reach_supervisor_window_when_multiple_hosts(tmp_path: Path) -> None:
+    root_dir = tmp_path / "root"
+    root_dir.mkdir()
+    env = DemoEnvironment(root_dir=root_dir, demo_dir=tmp_path / "demo")
+    env.reset()
+    config_path = env.write_config()
+    env.start_base_sessions()
+    config = load_config(root_dir, config_path=config_path, data_dir=env.state_dir)
+    outer_tmux = LocalTmux(socket_name=config.outer_tmux_socket)
+    state = CockpitState(config.paths.db_path)
+    state.initialize()
+    try:
+        up(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir, attach=False)
+        assert wait_until(lambda: outer_tmux.session_exists(config.outer_tmux_session))
+        assert active_window_name(outer_tmux, config.outer_tmux_session) == "host:demo-a"
+
+        assert run_ctl(root_dir, config_path, env.state_dir, "next-host").returncode == 0
+        assert wait_until(lambda: active_window_name(outer_tmux, config.outer_tmux_session) == "host:demo-b")
+        assert fresh_state_value(config.paths.db_path, lambda s: s.get_selected_host()) == "demo-b"
+
+        assert run_ctl(root_dir, config_path, env.state_dir, "next-host").returncode == 0
+        assert wait_until(lambda: active_window_name(outer_tmux, config.outer_tmux_session) == "host:demo-c")
+        assert fresh_state_value(config.paths.db_path, lambda s: s.get_selected_host()) == "demo-c"
+
+        assert run_ctl(root_dir, config_path, env.state_dir, "next-host").returncode == 0
+        assert wait_until(lambda: active_window_name(outer_tmux, config.outer_tmux_session) == "__supervisor__")
+        assert fresh_state_value(config.paths.db_path, lambda s: s.get_selected_host()) == "demo-c"
+
+        assert run_ctl(root_dir, config_path, env.state_dir, "next-host").returncode == 0
+        assert wait_until(lambda: active_window_name(outer_tmux, config.outer_tmux_session) == "host:demo-a")
+        assert fresh_state_value(config.paths.db_path, lambda s: s.get_selected_host()) == "demo-a"
+    finally:
+        down(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir)
+        state.close()
+        env.teardown()
+
+
+def test_supervisor_window_disables_host_actions(tmp_path: Path) -> None:
+    root_dir = tmp_path / "root"
+    root_dir.mkdir()
+    env = DemoEnvironment(root_dir=root_dir, demo_dir=tmp_path / "demo")
+    env.reset()
+    config_path = env.write_config()
+    env.start_base_sessions()
+    env.spawn_session("demo-b", "other")
+    config = load_config(root_dir, config_path=config_path, data_dir=env.state_dir)
+    outer_tmux = LocalTmux(socket_name=config.outer_tmux_socket)
+    state = CockpitState(config.paths.db_path)
+    state.initialize()
+    try:
+        up(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir, attach=False)
+        assert wait_until(lambda: outer_tmux.session_exists(config.outer_tmux_session))
+        assert wait_until(lambda: len(state.list_remote_sessions("demo-b", active_only=True)) >= 2)
+        assert active_window_name(outer_tmux, config.outer_tmux_session) == "host:demo-a"
+
+        supervisor_target = outer_tmux.resolve_window_target(config.outer_tmux_session, "__supervisor__")
+        assert supervisor_target is not None
+        outer_tmux.select_window(supervisor_target)
+        assert wait_until(lambda: active_window_name(outer_tmux, config.outer_tmux_session) == "__supervisor__")
+
+        before_selected = fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-a").selected_session_key)
+        before_wake = fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-a").auto_wake_enabled)
+        result = run_ctl(root_dir, config_path, env.state_dir, "next-session")
+        assert result.returncode == 0, result.stderr or result.stdout
+        after_selected = fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-a").selected_session_key)
+        assert after_selected == before_selected
+
+        result = run_ctl(root_dir, config_path, env.state_dir, "toggle-focus")
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-a").selected_session_key) == before_selected
+
+        result = run_ctl(root_dir, config_path, env.state_dir, "toggle-wake")
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert fresh_state_value(config.paths.db_path, lambda s: s.get_host_runtime("demo-a").auto_wake_enabled) == before_wake
     finally:
         down(root_dir=root_dir, config_path=config_path, data_dir=env.state_dir)
         state.close()

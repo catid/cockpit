@@ -108,6 +108,17 @@ def test_pane_selection_cycle_state() -> None:
     assert cycle_value(["a", "b", "c"], None, 1) == "a"
 
 
+def test_host_runtime_poll_update_does_not_clobber_focus_or_auto_wake(tmp_path: Path) -> None:
+    state = make_state(tmp_path)
+
+    state.update_host_runtime("ai", focus_mode=FocusMode.REMOTE, auto_wake_enabled=False)
+    state.update_host_runtime("ai", poll_ok=True, poll_error=None)
+
+    runtime = state.get_host_runtime("ai")
+    assert runtime.focus_mode == FocusMode.REMOTE
+    assert runtime.auto_wake_enabled is False
+
+
 def test_audit_log_round_trip(tmp_path: Path) -> None:
     state = make_state(tmp_path)
     session = make_session("ai", "$1", "trainer")

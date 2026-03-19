@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from cockpit.config import derived_socket_name
+from cockpit.homes import account_auth_path_for_data_dir
 from cockpit.locks import WriteLockManager
 from cockpit.prompt_state import PromptState, prompt_state_from_text
 from cockpit.state import CockpitState
@@ -79,6 +80,9 @@ class CockpitSessionController:
         if not host:
             raise KeyError(f"unknown host alias: {session.host_alias}")
         return RemoteTmuxAdapter(host)
+
+    def account_auth_file(self, account_key: str) -> Path:
+        return account_auth_path_for_data_dir(self.state_db.parent, account_key)
 
     def viewer_transport(self, state: CockpitState) -> ViewerPaneTarget | None:
         session = self.scoped_session(state)
@@ -388,6 +392,39 @@ class CockpitSessionController:
             state.append_audit(self.session_key, actor="agent", action="clear_scrollback", status="ok", detail=result)
             return result
 
+    async def install_remote_auth(self, account_key: str | None = None) -> dict[str, Any]:
+        with self.state_context() as state:
+            session = self.scoped_session(state)
+            selected_account = account_key or state.get_session_account_key(self.session_key)
+            if not selected_account:
+                result = {"ok": False, "reason": "no account selected for this session", "session_key": self.session_key}
+                state.append_audit(self.session_key, actor="agent", action="install_remote_auth", status="error", detail=result)
+                return result
+            auth_path = self.account_auth_file(selected_account)
+            if not auth_path.exists():
+                result = {
+                    "ok": False,
+                    "reason": f"local auth file missing for account {selected_account}",
+                    "session_key": self.session_key,
+                    "account_key": selected_account,
+                    "auth_path": str(auth_path),
+                }
+                state.append_audit(self.session_key, actor="agent", action="install_remote_auth", status="error", detail=result)
+                return result
+            auth_json = auth_path.read_text()
+            adapter = self.host_adapter(state)
+            outcome = await adapter.install_auth_json(auth_json)
+            result = {
+                **outcome,
+                "session_key": session.session_key,
+                "host_alias": session.host_alias,
+                "account_key": selected_account,
+                "source_auth_path": str(auth_path),
+                "transport": "remote-auth-sync",
+            }
+            state.append_audit(self.session_key, actor="agent", action="install_remote_auth", status="ok", detail=result)
+            return result
+
     async def send_text(self, text: str, submit: bool = True) -> dict[str, Any]:
         with self.state_context() as state:
             locks = WriteLockManager(state)
@@ -538,6 +575,10 @@ def create_server(controller: CockpitSessionController):
     @mcp.tool()
     async def clear_scrollback() -> dict[str, Any]:
         return await controller.clear_scrollback()
+
+    @mcp.tool()
+    async def install_remote_auth(account_key: str | None = None) -> dict[str, Any]:
+        return await controller.install_remote_auth(account_key=account_key)
 
     return mcp
 

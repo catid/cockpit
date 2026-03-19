@@ -39,6 +39,7 @@ hosts:
     ensure_runtime_dirs(config.paths)
 
     assert [host.alias for host in config.hosts] == ["ai", "demo1"]
+    assert config.local_agent_model == "gpt-5.4-mini"
     assert config.hosts[0].hardware.gpus[0].model == "RTX 5090"
     assert config.hosts[1].transport == HostTransport.LOCAL
     assert config.paths.agents_dir.exists()
@@ -93,6 +94,24 @@ def test_load_config_reads_global_config_with_accounts(tmp_path: Path) -> None:
     assert loaded.paths.config_path == data_dir / "config.yaml"
     assert [account.key for account in loaded.accounts] == ["primary", "backup"]
     assert loaded.accounts[1].email == "two@example.com"
+    assert loaded.local_agent_model == "gpt-5.4-mini"
+
+
+def test_load_config_reads_local_agent_model_override(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    config_dir = root / "config"
+    config_dir.mkdir(parents=True)
+    config_dir.joinpath("hosts.yaml").write_text(
+        """
+local_agent_model: gpt-5.4-nano
+hosts:
+  - alias: ai
+""".strip()
+    )
+
+    loaded = load_config(root, config_path=config_dir / "hosts.yaml", data_dir=tmp_path / "data")
+
+    assert loaded.local_agent_model == "gpt-5.4-nano"
 
 
 def test_load_config_defaults_ssh_target_and_display_name_from_alias(tmp_path: Path) -> None:

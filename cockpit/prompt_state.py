@@ -25,6 +25,10 @@ OPTION_LINE_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)])\s+")
 YES_NO_RE = re.compile(r"\[[Yy]/[Nn]\]|\[[Nn]/[Yy]\]|\([Yy]/[Nn]\)|\([Nn]/[Yy]\)|\by/n\b", re.IGNORECASE)
 COMMAND_LINE_RE = re.compile(r"^\s*(?:command|cmd)\s*:\s*(.+)$", re.IGNORECASE)
 APPROVAL_CONTINUE_RE = re.compile(r"press enter to continue|choice\?|continue\?|do you trust", re.IGNORECASE)
+BUSY_LINE_RE = re.compile(
+    r"working\s*\(|esc to interrupt|background terminals running|/ps to view|/stop to close",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -32,6 +36,7 @@ class PromptState:
     mode: str = "unknown"
     prompt_text: str = ""
     prompt_block: str = ""
+    busy: bool = False
     approval_command: str | None = None
     approval_options: list[str] = field(default_factory=list)
 
@@ -40,6 +45,7 @@ class PromptState:
             "mode": self.mode,
             "prompt_text": self.prompt_text,
             "prompt_block": self.prompt_block,
+            "busy": self.busy,
             "approval_command": self.approval_command,
             "approval_options": self.approval_options,
         }
@@ -118,6 +124,7 @@ def prompt_state_from_text(text: str, *, max_lines: int = 80, prompt_context_lin
 
     start = max(0, last_index - max_lines + 1)
     tail = lines[start : last_index + 1]
+    busy = any(BUSY_LINE_RE.search(line.strip()) for line in tail[max(0, len(tail) - prompt_context_lines) :] if line.strip())
 
     approval_index = _approval_block_start(tail, prompt_context_lines=prompt_context_lines)
     if approval_index is not None:
@@ -132,6 +139,7 @@ def prompt_state_from_text(text: str, *, max_lines: int = 80, prompt_context_lin
             mode="approval",
             prompt_text=prompt_text,
             prompt_block="\n".join(block_lines),
+            busy=busy,
             approval_command=_extract_approval_command(block_lines),
             approval_options=_extract_options(block_lines),
         )
@@ -143,12 +151,12 @@ def prompt_state_from_text(text: str, *, max_lines: int = 80, prompt_context_lin
             continue
         if CODEX_PROMPT_RE.match(stripped) and not _looks_like_approval_option(stripped):
             block_start = max(0, index - prompt_context_lines + 1)
-            return PromptState(mode="codex", prompt_text=stripped, prompt_block="\n".join(tail[block_start : index + 1]))
+            return PromptState(mode="codex", prompt_text=stripped, prompt_block="\n".join(tail[block_start : index + 1]), busy=busy)
         if SHELL_PROMPT_RE.match(stripped):
             block_start = max(0, index - prompt_context_lines + 1)
-            return PromptState(mode="shell", prompt_text=stripped, prompt_block="\n".join(tail[block_start : index + 1]))
+            return PromptState(mode="shell", prompt_text=stripped, prompt_block="\n".join(tail[block_start : index + 1]), busy=busy)
 
     block_start = max(0, len(tail) - prompt_context_lines)
     fallback_block = "\n".join(tail[block_start:])
     fallback_prompt = tail[-1].strip()
-    return PromptState(mode="unknown", prompt_text=fallback_prompt, prompt_block=fallback_block)
+    return PromptState(mode="unknown", prompt_text=fallback_prompt, prompt_block=fallback_block, busy=busy)

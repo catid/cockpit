@@ -11,7 +11,7 @@ import typer
 
 from cockpit.config import ensure_runtime_dirs, load_config, resolve_paths
 from cockpit.demo import DemoEnvironment
-from cockpit.inventory import cycle_value, hosts_by_alias, ordered_host_aliases
+from cockpit.inventory import SUPERVISOR_VIEW, cycle_value, hosts_by_alias, ordered_host_aliases
 from cockpit.locks import WriteLockManager
 from cockpit.models import FocusMode, WriteOwner
 from cockpit.onboarding import ensure_accounts_logged_in, interactive_setup
@@ -22,7 +22,7 @@ from cockpit.tmux_local import LocalTmux
 app = typer.Typer(help="Linux terminal operations cockpit.")
 ctl_app = typer.Typer(help="Control the running cockpit tmux session.")
 app.add_typer(ctl_app, name="ctl")
-SUPERVISOR_PANE_TITLE = "cockpit-supervisor:run"
+SUPERVISOR_PANE_TITLE = "cockpit-supervisor:run WARNING interacting here may break cockpit"
 
 
 def runtime_context(root_dir: Path, config_path: Path | None = None, data_dir: Path | None = None):
@@ -141,10 +141,42 @@ def ensure_outer_layout(config) -> None:
 
 
 def configure_outer_session(outer: LocalTmux, config) -> None:
+    inactive_tab_format = "#[fg=colour250,bg=default,nobold] #I:#W   #[default]"
+    active_tab_format = "#[fg=black,bg=colour214,bold] #I:#W * #[fg=colour250,bg=default,nobold]"
+    status_line = (
+        "#[fg=colour250,bg=default,bold] cockpit #[default] "
+        "#{W:#[range=window|#{window_index}]"
+        "#{?window_active,#[fg=black]#[bg=colour214]#[bold],#[fg=colour250]#[bg=default]#[nobold]}"
+        " #{window_index}:#{window_name}#{?window_active, * ,   }#[default]#[norange]}"
+        "#{?@cockpit_wake, #{@cockpit_wake},}"
+        "  F1 host  F2 session  F3 focus  F5 wake  F12 down "
+    )
     outer.set_option(config.outer_tmux_session, "status", "on")
-    outer.set_option(config.outer_tmux_session, "status-left", " cockpit ")
+    outer.set_option(config.outer_tmux_session, "mouse", "on")
+    outer.set_option(config.outer_tmux_session, "status-interval", "1")
+    outer.set_option(config.outer_tmux_session, "status-style", "fg=colour250,bg=default")
+    outer.set_option(config.outer_tmux_session, "status-left-style", "fg=colour250,bg=default,bold")
+    outer.set_option(config.outer_tmux_session, "status-right-style", "fg=colour250,bg=default")
+    outer.set_option(config.outer_tmux_session, "status-left", "#[fg=colour250,bg=default,bold] cockpit #[default]")
     outer.set_option(config.outer_tmux_session, "@cockpit_wake", "Wake --")
-    outer.set_option(config.outer_tmux_session, "status-right", " #{@cockpit_wake}  F1 host  F2 session  F3 focus  F12 down ")
+    outer.set_option(config.outer_tmux_session, "status-right", " #{@cockpit_wake}  F1 host  F2 session  F3 focus  F5 wake  F12 down ")
+    outer.set_option(config.outer_tmux_session, "status-format[0]", status_line)
+    outer.set_option(config.outer_tmux_session, "window-status-separator", "")
+    outer.set_option(config.outer_tmux_session, "window-status-style", "default")
+    outer.set_option(config.outer_tmux_session, "window-status-current-style", "default")
+    outer.set_option(config.outer_tmux_session, "window-status-last-style", "default")
+    outer.set_option(config.outer_tmux_session, "window-status-activity-style", "default")
+    outer.set_option(config.outer_tmux_session, "window-status-bell-style", "default")
+    outer.set_option(
+        config.outer_tmux_session,
+        "window-status-format",
+        inactive_tab_format,
+    )
+    outer.set_option(
+        config.outer_tmux_session,
+        "window-status-current-format",
+        active_tab_format,
+    )
     outer.set_option(config.outer_tmux_session, "pane-border-status", "top", window=True)
 
 
@@ -167,6 +199,7 @@ def select_persisted_outer_host_window(outer: LocalTmux, config, state: CockpitS
             pane = next((item for item in panes if item.pane_title.startswith("cockpit-agent-target:")), None)
         if pane is not None:
             outer.select_pane(pane.pane_id)
+        outer.refresh_client(config.outer_tmux_session)
 
 
 def reconcile_outer_layout(outer: LocalTmux, config) -> None:
@@ -292,6 +325,7 @@ def install_keybindings(config) -> None:
     outer.bind_key("F2", f"{command_root} next-session", note="cockpit next session")
     outer.bind_key("S-F2", f"{command_root} previous-session", note="cockpit previous session")
     outer.bind_key("F3", f"{command_root} toggle-focus", note="cockpit toggle focus")
+    outer.bind_key("F5", f"{command_root} toggle-wake", note="cockpit toggle wake")
     outer.bind_key("F12", shutdown_command, note="cockpit down")
 
 
@@ -475,6 +509,7 @@ def status(
                 {
                     "alias": host.alias,
                     "focus_mode": runtime.focus_mode.value,
+                    "auto_wake_enabled": runtime.auto_wake_enabled,
                     "selected_session_key": runtime.selected_session_key,
                     "last_poll_ok_at": runtime.last_poll_ok_at.isoformat() if runtime.last_poll_ok_at else None,
                     "last_poll_error": runtime.last_poll_error,
@@ -490,7 +525,8 @@ def status(
         for host in payload["hosts"]:
             last_error = summarize_poll_error(host["last_poll_error"]) or "-"
             typer.echo(
-                f"{host['alias']}: focus={host['focus_mode']} selected={host['selected_session_key']} "
+                f"{host['alias']}: wake={'on' if host['auto_wake_enabled'] else 'off'} "
+                f"focus={host['focus_mode']} selected={host['selected_session_key']} "
                 f"sessions={len(host['active_sessions'])} last_error={last_error}"
             )
             for session in host["sessions"]:
@@ -615,9 +651,32 @@ def selected_host_alias(context) -> str:
     return context.state.get_selected_host() or ordered_host_aliases(context.config)[0]
 
 
-def reconcile_host_switch_focus(context, previous_alias: str | None, new_alias: str) -> None:
-    new_runtime = context.state.get_host_runtime(new_alias)
-    desired_focus = new_runtime.focus_mode
+def current_outer_view(context) -> str:
+    if context.outer_tmux.session_exists(context.config.outer_tmux_session):
+        proc = context.outer_tmux.run(
+            ["list-windows", "-t", context.config.outer_tmux_session, "-F", "#{window_active}\t#{window_name}"],
+            check=False,
+        )
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            active, window_name = line.split("\t", 1)
+            if active != "1":
+                continue
+            if window_name == SUPERVISOR_VIEW:
+                return SUPERVISOR_VIEW
+            if window_name.startswith("host:"):
+                alias = window_name.removeprefix("host:")
+                if alias in hosts_by_alias(context.config):
+                    return alias
+    return selected_host_alias(context)
+
+
+def reconcile_host_switch_focus(context, previous_alias: str | None, new_alias: str | None) -> None:
+    desired_focus = FocusMode.AGENT
+    if new_alias:
+        new_runtime = context.state.get_host_runtime(new_alias)
+        desired_focus = new_runtime.focus_mode
     if previous_alias and previous_alias != new_alias:
         previous_runtime = context.state.get_host_runtime(previous_alias)
         desired_focus = previous_runtime.focus_mode
@@ -625,32 +684,72 @@ def reconcile_host_switch_focus(context, previous_alias: str | None, new_alias: 
             context.state.transition_write_owner(previous_runtime.selected_session_key, WriteOwner.AGENT)
         if previous_runtime.focus_mode == FocusMode.REMOTE:
             context.state.update_host_runtime(previous_alias, focus_mode=FocusMode.AGENT)
-        if new_runtime.focus_mode != desired_focus:
+    if new_alias:
+        new_runtime = context.state.get_host_runtime(new_alias)
+        if previous_alias and previous_alias != new_alias and new_runtime.focus_mode != desired_focus:
             context.state.update_host_runtime(new_alias, focus_mode=desired_focus)
             new_runtime = context.state.get_host_runtime(new_alias)
-    if new_runtime.selected_session_key:
-        desired_owner = WriteOwner.HUMAN if desired_focus == FocusMode.REMOTE else WriteOwner.AGENT
-        context.state.transition_write_owner(new_runtime.selected_session_key, desired_owner)
+        if new_runtime.selected_session_key:
+            desired_owner = WriteOwner.HUMAN if desired_focus == FocusMode.REMOTE else WriteOwner.AGENT
+            context.state.transition_write_owner(new_runtime.selected_session_key, desired_owner)
 
 
 def select_host(root_dir: Path, config_path: Path | None, data_dir: Path | None, step: int) -> None:
     context, supervisor = runtime_context(root_dir, config_path=config_path, data_dir=data_dir)
     try:
         aliases = ordered_host_aliases(context.config)
+        host_map = hosts_by_alias(context.config)
         current = selected_host_alias(context)
+
+        if step > 0 and len(aliases) > 1:
+            views = [*aliases, SUPERVISOR_VIEW]
+            current_view = current_outer_view(context)
+            new_view = cycle_value(views, current_view, step)
+            if not new_view:
+                return
+            if new_view == SUPERVISOR_VIEW:
+                target = context.outer_tmux.resolve_window_target(context.config.outer_tmux_session, SUPERVISOR_VIEW)
+                if target is not None:
+                    context.outer_tmux.select_window(target)
+                    context.outer_tmux.display_message(
+                        context.config.outer_tmux_session,
+                        "cockpit warning: interacting with __supervisor__ may break cockpit",
+                    )
+                    context.outer_tmux.refresh_client(context.config.outer_tmux_session)
+                return
+            previous_host = current if current in host_map else None
+            new_alias = new_view
+            reconcile_host_switch_focus(context, previous_host, new_alias)
+            context.state.set_selected_host(new_alias)
+            if previous_host:
+                supervisor.update_outer_host_window(
+                    host_map[previous_host],
+                    context.state.get_host_runtime(previous_host).selected_session_key,
+                )
+            host = host_map[new_alias]
+            target = context.outer_tmux.resolve_window_target(context.config.outer_tmux_session, host.outer_window_name)
+            if target is not None:
+                context.outer_tmux.select_window(target)
+            supervisor.update_outer_host_window(host, context.state.get_host_runtime(new_alias).selected_session_key)
+            context.outer_tmux.refresh_client(context.config.outer_tmux_session)
+            return
+
         new_alias = cycle_value(aliases, current, step)
         if not new_alias:
             return
         reconcile_host_switch_focus(context, current, new_alias)
         context.state.set_selected_host(new_alias)
-        host_map = hosts_by_alias(context.config)
         if current and current in host_map:
-            supervisor.update_outer_host_window(host_map[current], context.state.get_host_runtime(current).selected_session_key)
-        host = hosts_by_alias(context.config)[new_alias]
+            supervisor.update_outer_host_window(
+                host_map[current],
+                context.state.get_host_runtime(current).selected_session_key,
+            )
+        host = host_map[new_alias]
         target = context.outer_tmux.resolve_window_target(context.config.outer_tmux_session, host.outer_window_name)
         if target is not None:
             context.outer_tmux.select_window(target)
         supervisor.update_outer_host_window(host, context.state.get_host_runtime(new_alias).selected_session_key)
+        context.outer_tmux.refresh_client(context.config.outer_tmux_session)
     finally:
         context.state.close()
 
@@ -658,6 +757,12 @@ def select_host(root_dir: Path, config_path: Path | None, data_dir: Path | None,
 def select_session(root_dir: Path, config_path: Path | None, data_dir: Path | None, step: int) -> None:
     context, supervisor = runtime_context(root_dir, config_path=config_path, data_dir=data_dir)
     try:
+        if current_outer_view(context) == SUPERVISOR_VIEW:
+            context.outer_tmux.display_message(
+                context.config.outer_tmux_session,
+                "cockpit: F2 is disabled while viewing __supervisor__",
+            )
+            return
         host_alias = selected_host_alias(context)
         host = hosts_by_alias(context.config)[host_alias]
         runtime = context.state.get_host_runtime(host_alias)
@@ -669,6 +774,7 @@ def select_session(root_dir: Path, config_path: Path | None, data_dir: Path | No
         WriteLockManager(context.state).select_session(host_alias, new_key)
         supervisor.select_inner_viewer(host, new_key)
         supervisor.update_outer_host_window(host, new_key)
+        context.outer_tmux.refresh_client(context.config.outer_tmux_session)
     finally:
         context.state.close()
 
@@ -676,6 +782,12 @@ def select_session(root_dir: Path, config_path: Path | None, data_dir: Path | No
 def toggle_focus_mode(root_dir: Path, config_path: Path | None, data_dir: Path | None) -> None:
     context, supervisor = runtime_context(root_dir, config_path=config_path, data_dir=data_dir)
     try:
+        if current_outer_view(context) == SUPERVISOR_VIEW:
+            context.outer_tmux.display_message(
+                context.config.outer_tmux_session,
+                "cockpit: F3 is disabled while viewing __supervisor__",
+            )
+            return
         host_alias = selected_host_alias(context)
         host = hosts_by_alias(context.config)[host_alias]
         runtime = context.state.get_host_runtime(host_alias)
@@ -683,6 +795,7 @@ def toggle_focus_mode(root_dir: Path, config_path: Path | None, data_dir: Path |
             next_focus = FocusMode.REMOTE if runtime.focus_mode == FocusMode.AGENT else FocusMode.AGENT
             context.state.update_host_runtime(host_alias, focus_mode=next_focus)
             supervisor.update_outer_host_window(host, None)
+            context.outer_tmux.refresh_client(context.config.outer_tmux_session)
             return
         locks = WriteLockManager(context.state)
         if runtime.focus_mode == FocusMode.AGENT:
@@ -690,6 +803,29 @@ def toggle_focus_mode(root_dir: Path, config_path: Path | None, data_dir: Path |
         else:
             locks.focus_agent(host_alias, runtime.selected_session_key)
         supervisor.update_outer_host_window(host, runtime.selected_session_key)
+        context.outer_tmux.refresh_client(context.config.outer_tmux_session)
+    finally:
+        context.state.close()
+
+
+def toggle_auto_wake(root_dir: Path, config_path: Path | None, data_dir: Path | None) -> None:
+    context, supervisor = runtime_context(root_dir, config_path=config_path, data_dir=data_dir)
+    try:
+        if current_outer_view(context) == SUPERVISOR_VIEW:
+            context.outer_tmux.display_message(
+                context.config.outer_tmux_session,
+                "cockpit: F5 is disabled while viewing __supervisor__",
+            )
+            return
+        host_alias = selected_host_alias(context)
+        runtime = context.state.get_host_runtime(host_alias)
+        context.state.update_host_runtime(host_alias, auto_wake_enabled=not runtime.auto_wake_enabled)
+        supervisor.refresh_outer_status_line()
+        context.outer_tmux.display_message(
+            context.config.outer_tmux_session,
+            f"cockpit auto-wake {'on' if not runtime.auto_wake_enabled else 'off'} for {host_alias}",
+        )
+        context.outer_tmux.refresh_client(context.config.outer_tmux_session)
     finally:
         context.state.close()
 
@@ -772,6 +908,17 @@ def ctl_toggle_focus(
 ) -> None:
     resolved = _ctl_args(ctx, root_dir=root_dir, config_path=config_path, data_dir=data_dir)
     toggle_focus_mode(*resolved)
+
+
+@ctl_app.command("toggle-wake")
+def ctl_toggle_wake(
+    ctx: typer.Context,
+    root_dir: Path | None = typer.Option(None, "--root-dir"),
+    config_path: Path | None = typer.Option(None, "--config-path"),
+    data_dir: Path | None = typer.Option(None, "--data-dir"),
+) -> None:
+    resolved = _ctl_args(ctx, root_dir=root_dir, config_path=config_path, data_dir=data_dir)
+    toggle_auto_wake(*resolved)
 
 
 def main() -> None:

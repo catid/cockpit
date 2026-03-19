@@ -114,7 +114,7 @@ def next_account_key(accounts: list[GoogleAccountConfig]) -> str:
 
 
 def empty_config_payload() -> dict[str, Any]:
-    return {"version": 1, "hosts": [], "accounts": []}
+    return {"version": 1, "hosts": [], "accounts": [], "local_agent_model": "gpt-5.4-mini"}
 
 
 def config_exists(paths: AppPaths) -> bool:
@@ -147,6 +147,7 @@ def load_config(
     payload = load_config_payload(paths.config_path)
     raw_hosts = payload.get("hosts", [])
     raw_accounts = payload.get("accounts", [])
+    local_agent_model = str(payload.get("local_agent_model", "gpt-5.4-mini")).strip() or "gpt-5.4-mini"
     hosts = [_parse_host(item) for item in raw_hosts]
     if not hosts and not allow_empty_hosts:
         raise ValueError(f"no hosts defined in {paths.config_path}")
@@ -161,6 +162,7 @@ def load_config(
         hosts=hosts,
         paths=paths,
         accounts=accounts,
+        local_agent_model=local_agent_model,
         poll_interval_s=float(poll_interval_s),
         outer_tmux_session=outer_tmux_session,
         outer_tmux_socket=outer_tmux_socket or derived_socket_name(paths.data_dir, "outer"),
@@ -174,6 +176,7 @@ def build_config(
     paths: AppPaths,
     hosts: list[HostConfig],
     accounts: list[GoogleAccountConfig],
+    local_agent_model: str = "gpt-5.4-mini",
     poll_interval_s: float = 2.0,
     outer_tmux_session: str = "cockpit",
     outer_tmux_socket: str | None = None,
@@ -184,6 +187,7 @@ def build_config(
         hosts=list(hosts),
         paths=paths,
         accounts=list(accounts),
+        local_agent_model=local_agent_model,
         poll_interval_s=float(poll_interval_s),
         outer_tmux_session=outer_tmux_session,
         outer_tmux_socket=outer_tmux_socket or derived_socket_name(paths.data_dir, "outer"),
@@ -197,6 +201,7 @@ def save_config(config: CockpitConfig) -> None:
         config.paths.config_path,
         hosts=config.hosts,
         accounts=config.accounts,
+        local_agent_model=config.local_agent_model,
     )
 
 
@@ -205,6 +210,7 @@ def save_config_payload(
     *,
     hosts: list[HostConfig],
     accounts: list[GoogleAccountConfig],
+    local_agent_model: str = "gpt-5.4-mini",
 ) -> None:
     config_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -236,6 +242,7 @@ def save_config_payload(
             }
             for account in accounts
         ],
+        "local_agent_model": local_agent_model,
     }
     config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
     try:

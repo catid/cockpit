@@ -54,9 +54,17 @@ def test_agent_bootstrap_frames_local_agent_as_remote_codex_supervisor(tmp_path:
     assert "remote_codex_launch.md" in bootstrap
     assert "--dangerously-bypass-approvals-and-sandbox" in bootstrap
     assert "remote_login_accounts.json" in bootstrap
+    assert "Treat copied auth sync as the default remote login path" in bootstrap
+    assert "remote `codex` worker is generally smarter and more capable than you" in bootstrap
+    assert "Do not wait around for user input by default" in bootstrap
     assert "Do not re-implement the user's task locally." in policy
+    assert "Do not let remote `codex` sit idle waiting for user input" in policy
+    assert "Default to copying the selected local account auth onto the remote host with `install_remote_auth()`" in policy
     assert "restart it in the intended mode" in policy
     assert "If remote `codex` needs login or a new account" in login_workflow
+    assert "call `install_remote_auth()` first" in login_workflow
+    assert "Resume or relaunch remote `codex` immediately" in login_workflow
+    assert "Only fall back to interactive web login if `install_remote_auth()` fails" in login_workflow
     assert "use the exact commands from `remote_codex_launch.md`" in login_workflow
     assert "codex resume --last --model gpt-5.4 --dangerously-bypass-approvals-and-sandbox" in launch_workflow
     assert "codex --model gpt-5.4 --dangerously-bypass-approvals-and-sandbox" in launch_workflow
@@ -67,4 +75,5 @@ def test_agent_bootstrap_frames_local_agent_as_remote_codex_supervisor(tmp_path:
 
 def test_local_codex_launcher_uses_dangerous_bypass_flag() -> None:
     args = codex_common_args()
+    assert args[:2] == ["--model", "gpt-5.4-mini"]
     assert "--dangerously-bypass-approvals-and-sandbox" in args

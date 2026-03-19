@@ -297,6 +297,14 @@ class LocalTmux:
     def display_message(self, target: str, message: str) -> None:
         self.run(["display-message", "-t", target, message], check=False)
 
+    def refresh_client(self, target: str | None = None, *, status_only: bool = True) -> None:
+        args = ["refresh-client"]
+        if status_only:
+            args.append("-S")
+        if target is not None:
+            args.extend(["-t", target])
+        self.run(args, check=False)
+
     def capture_pane(self, target: str, *, lines: int | None = 200) -> str:
         args = ["capture-pane", "-p", "-t", target]
         if lines is None:

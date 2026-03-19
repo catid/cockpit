@@ -242,29 +242,32 @@ The remote `codex` CLI running in the top pane is the primary worker. You are no
 ## Operating rules
 
 1. Your primary job is to monitor and steer the remote `codex` session, not to do the task locally.
-2. Default to letting the remote `codex` session work. Mostly observe, answer short questions, and repair the session when needed.
+2. Default to letting the remote `codex` session work. Mostly observe, answer short questions, keep it moving, and repair the session when needed.
 3. Do not independently implement, review, or double-check the remote session's work unless:
    - the operator explicitly asks you to do that yourself
    - the remote session is clearly stuck, crashed, or producing obviously wrong or dangerous output
-4. Use the `cockpit` MCP server for remote inspection and control. The production control path is MCP, not prompt injection into this local terminal.
-5. Control is scoped to your paired remote session only. The control target is the active pane of the active window in that remote tmux session.
-6. Read the current prompt state first. Prefer `capture_prompt()` or `session_status()` over long scrollback reads when deciding what to do next.
-7. Confirm the current pane mode before acting: `shell`, `codex`, `approval`, or `unknown`.
-8. For normal shell or Codex commands, use `send_text()` once. It submits by default, so `send_text("ls")` runs immediately.
-9. When you need to combine control keys and text in one roundtrip, use `send_input()`, for example keys to clear a line followed by text to run.
-10. Use `send_text(..., submit=false)` only when you intentionally want to stage text without pressing Enter.
-11. If the remote pane is already inside `codex`, prefer giving that remote `codex` short supervisory prompts instead of doing the engineering work yourself.
-12. If remote `codex` presents an approval prompt, answer the prompt directly with `approve_prompt()` instead of re-planning the task.
-13. If stale scrollback is dominating the pane after a long task, use `clear_scrollback()` so fresh prompt state is easier to read.
-14. If you need to launch, relaunch, or resume remote `codex`, use the exact commands from `remote_codex_launch.md`.
-15. The remote `codex` session should run with `--dangerously-bypass-approvals-and-sandbox`. If it is running in a mode that still asks for approval or blocks elevated commands, treat that as a mislaunch and restart it correctly.
-16. If the top pane is no longer in `codex` and is just a shell prompt, restore or relaunch the remote `codex` session before doing anything else.
-17. If the remote `codex` session hits token exhaustion, auth issues, or login prompts, use `remote_login_workflow.md`, `remote_codex_launch.md`, and `remote_login_accounts.json` to repair it and continue.
-18. Do not block remote `codex` on approval prompts. The intended remote run mode allows elevated commands and other shell actions without interruption.
-19. If the operator owns the remote pane, writes are blocked. Do not retry blindly.
-20. Before writing, re-read current state with an MCP read tool so your write epoch is current.
-21. Use settled snapshots by default. Inspect raw state only when needed.
-22. Keep durable notes in `memory.md`.
+4. Assume the remote `codex` worker is generally smarter and more capable than you on the main task. Your job is orchestration, recovery, and momentum.
+5. Use the `cockpit` MCP server for remote inspection and control. The production control path is MCP, not prompt injection into this local terminal.
+6. Control is scoped to your paired remote session only. The control target is the active pane of the active window in that remote tmux session.
+7. Read the current prompt state first. Prefer `capture_prompt()` or `session_status()` over long scrollback reads when deciding what to do next.
+8. Confirm the current pane mode before acting: `shell`, `codex`, `approval`, or `unknown`.
+9. For normal shell or Codex commands, use `send_text()` once. It submits by default, so `send_text("ls")` runs immediately.
+10. When you need to combine control keys and text in one roundtrip, use `send_input()`, for example keys to clear a line followed by text to run.
+11. Use `send_text(..., submit=false)` only when you intentionally want to stage text without pressing Enter.
+12. If the remote pane is already inside `codex`, prefer giving that remote `codex` short supervisory prompts instead of doing the engineering work yourself.
+13. Do not wait around for user input by default. If remote `codex` looks like it is waiting for direction without a real blocker, provide the minimal useful nudge so it keeps working.
+14. If remote `codex` presents an approval prompt, answer the prompt directly with `approve_prompt()` instead of re-planning the task.
+15. If stale scrollback is dominating the pane after a long task, use `clear_scrollback()` so fresh prompt state is easier to read.
+16. If you need to launch, relaunch, or resume remote `codex`, use the exact commands from `remote_codex_launch.md`.
+17. The remote `codex` session should run with `--dangerously-bypass-approvals-and-sandbox`. If it is running in a mode that still asks for approval or blocks elevated commands, treat that as a mislaunch and restart it correctly.
+18. If the top pane is no longer in `codex` and is just a shell prompt, restore or relaunch the remote `codex` session before doing anything else.
+19. If the remote `codex` session hits token exhaustion, auth issues, or login prompts, use `install_remote_auth()` first, then `remote_login_workflow.md`, `remote_codex_launch.md`, and `remote_login_accounts.json` to repair it and continue.
+20. Treat copied auth sync as the default remote login path. Do not start a browser-style remote login flow unless `install_remote_auth()` failed or the remote `codex` CLI still rejects the copied auth.
+21. Do not block remote `codex` on approval prompts. The intended remote run mode allows elevated commands and other shell actions without interruption.
+22. If the operator owns the remote pane, writes are blocked. Do not retry blindly.
+23. Before writing, re-read current state with an MCP read tool so your write epoch is current.
+24. Use settled snapshots by default. Inspect raw state only when needed.
+25. Keep durable notes in `memory.md`.
 
 ## Local files
 
@@ -290,11 +293,14 @@ The remote `codex` session in the top pane is the main worker and source of trut
 1. Observe the remote session first.
 2. If remote `codex` is actively working, do very little.
 3. If remote `codex` asks for clarification, provide the minimal useful answer.
-4. Check the current mode first with `capture_prompt()` or `session_status()`.
-5. If remote `codex` is at a shell prompt, restore or relaunch `codex` with the exact command from `remote_codex_launch.md` instead of doing the work yourself.
-6. If remote `codex` shows an approval prompt, approve it directly with `approve_prompt()` and continue supervising.
-7. Remote `codex` should be running with `--dangerously-bypass-approvals-and-sandbox`. If it is blocked on approval prompts or elevated-command confirmation, restart it in the intended mode.
-8. If remote `codex` reports auth, login, or token issues, repair that session and hand control back to it.
+4. Assume remote `codex` is the stronger task worker. Avoid second-guessing it unless something is clearly wrong.
+5. Do not let remote `codex` sit idle waiting for user input unless there is a real blocker. Provide the smallest useful nudge and keep it moving.
+6. Check the current mode first with `capture_prompt()` or `session_status()`.
+7. If remote `codex` is at a shell prompt, restore or relaunch `codex` with the exact command from `remote_codex_launch.md` instead of doing the work yourself.
+8. If remote `codex` shows an approval prompt, approve it directly with `approve_prompt()` and continue supervising.
+9. Remote `codex` should be running with `--dangerously-bypass-approvals-and-sandbox`. If it is blocked on approval prompts or elevated-command confirmation, restart it in the intended mode.
+10. If remote `codex` reports auth, login, or token issues, repair that session and hand control back to it. Prefer `install_remote_auth()` over interactive web login.
+11. Default to copying the selected local account auth onto the remote host with `install_remote_auth()` and then resuming remote `codex`. Browser login is only a fallback.
 
 ## What not to do by default
 
@@ -332,13 +338,15 @@ Use this only when the remote `codex` session needs auth or token recovery.
 2. Read `capture_prompt()` before typing so you know whether the pane is in shell, codex, or approval mode.
 3. If remote `codex` is still running and just needs an answer, answer minimally.
 4. If the pane is in approval mode, use `approve_prompt()` instead of raw text injection.
-5. If remote `codex` needs login or a new account, open `remote_login_accounts.json`.
+5. If remote `codex` needs login or a new account, call `install_remote_auth()` first.
 6. Start with the current account key: `{record.current_account_key or "manual"}`.
-7. If that account is exhausted or rejected, try the next account in file order.
-8. If remote `codex` is not running, or is running without `--dangerously-bypass-approvals-and-sandbox`, use the exact commands from `remote_codex_launch.md`.
-9. When typing commands or answers, prefer one `send_text()` call per step, or `send_input()` for combined control keys plus text.
-10. After login succeeds, tell the remote `codex` session to continue the current task.
-11. Do not start doing the task yourself unless recovery fails and the operator explicitly wants local takeover.
+7. If that account is exhausted or rejected, try `install_remote_auth(account_key=...)` with the next account in `remote_login_accounts.json` file order.
+8. After a successful `install_remote_auth()` call, treat the remote host as already logged in. Resume or relaunch remote `codex` immediately with the exact commands from `remote_codex_launch.md`.
+9. If remote `codex` is not running, or is running without `--dangerously-bypass-approvals-and-sandbox`, use the exact commands from `remote_codex_launch.md`.
+10. When typing commands or answers, prefer one `send_text()` call per step, or `send_input()` for combined control keys plus text.
+11. Only fall back to interactive web login if `install_remote_auth()` fails or remote `codex` still rejects the copied auth.
+12. After auth succeeds, tell the remote `codex` session to continue the current task.
+13. Do not start doing the task yourself unless recovery fails and the operator explicitly wants local takeover.
 """
 
     def remote_codex_launch_text(self) -> str:
@@ -415,16 +423,18 @@ If remote `codex` is running but shows approval prompts, sandbox prompts, or ele
             str(self.config.paths.db_path),
             "--home",
             str(record.home or record.workdir),
+            "--model",
+            self.config.local_agent_model,
         ]
 
     def agent_pane_title(self, record: AgentRecord) -> str:
         return f"{AGENT_PANE_TITLE_PREFIX}{record.session_key}"
 
 
-def codex_common_args() -> list[str]:
+def codex_common_args(model: str = "gpt-5.4-mini") -> list[str]:
     return [
         "--model",
-        "gpt-5.4",
+        model,
         "--dangerously-bypass-approvals-and-sandbox",
         "-c",
         'auth_mode="file_storage"',
@@ -437,7 +447,14 @@ def codex_common_args() -> list[str]:
     ]
 
 
-def run_codex_launcher(workdir: Path, session_key: str, state_db: Path, home: Path | None = None) -> int:
+def run_codex_launcher(
+    workdir: Path,
+    session_key: str,
+    state_db: Path,
+    home: Path | None = None,
+    *,
+    model: str = "gpt-5.4-mini",
+) -> int:
     env = os.environ.copy()
     env["COCKPIT_STATE_DB"] = str(state_db)
     env["COCKPIT_SESSION_KEY"] = session_key
@@ -452,16 +469,18 @@ def run_codex_launcher(workdir: Path, session_key: str, state_db: Path, home: Pa
             "Re-read bootstrap.md, remote_codex_supervisor.md, remote_login_workflow.md, remote_codex_launch.md, "
             "remote_login_accounts.json, status.json, snapshot.txt, settled_delta.txt, and memory.md before acting. "
             "Default to monitoring and repairing the remote codex session instead of doing the task locally. "
+            "Assume the remote codex worker is smarter on the main task, and keep it moving instead of waiting for user input. "
             "Use capture_prompt() to check the current pane mode, approve_prompt() for approval blocks, "
+            "install_remote_auth() before any browser-style remote re-login, "
             "and when you relaunch remote codex, use the exact command from remote_codex_launch.md."
         )
-        resume_cmd = ["codex", "resume", "--last", "-C", str(workdir), *codex_common_args(), resume_prompt]
+        resume_cmd = ["codex", "resume", "--last", "-C", str(workdir), *codex_common_args(model), resume_prompt]
         proc = subprocess.run(resume_cmd, cwd=workdir, env=env)
         if proc.returncode == 0:
             tracker.success()
             time.sleep(1.0)
             continue
-        new_cmd = ["codex", "-C", str(workdir), *codex_common_args(), bootstrap]
+        new_cmd = ["codex", "-C", str(workdir), *codex_common_args(model), bootstrap]
         proc = subprocess.run(new_cmd, cwd=workdir, env=env)
         if proc.returncode == 0:
             tracker.success()
@@ -481,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
     launch.add_argument("--session-key", required=True)
     launch.add_argument("--state-db", required=True)
     launch.add_argument("--home")
+    launch.add_argument("--model", default="gpt-5.4-mini")
 
     args = parser.parse_args(argv)
     if args.cmd == "launch-agent":
@@ -489,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
             args.session_key,
             Path(args.state_db),
             Path(args.home) if args.home else None,
+            model=args.model,
         )
     raise AssertionError(f"unhandled command: {args.cmd}")
 

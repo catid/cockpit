@@ -243,6 +243,23 @@ fi
         await self._run(["clear-history", "-t", pane_id])
         return {"pane_id": pane_id, "cleared": True}
 
+    async def install_auth_json(self, auth_json: str) -> dict[str, Any]:
+        script = """
+set -eu
+auth_dir="${HOME}/.codex"
+umask 077
+mkdir -p "$auth_dir"
+cat > "$auth_dir/auth.json"
+chmod 600 "$auth_dir/auth.json"
+printf '%s\n' "$auth_dir/auth.json"
+""".strip()
+        remote_path = (await self._run_command(self.build_remote_command(["sh", "-lc", script]), stdin_text=auth_json)).strip()
+        return {
+            "ok": True,
+            "remote_auth_path": remote_path or "${HOME}/.codex/auth.json",
+            "bytes": len(auth_json.encode("utf-8")),
+        }
+
 
 def parse_detected_host_facts(output: str, *, fallback_display_name: str) -> DetectedHostFacts:
     display_name = fallback_display_name

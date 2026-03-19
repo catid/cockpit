@@ -32,3 +32,18 @@ Press enter to continue
     assert state.mode == "approval"
     assert state.prompt_text == "Press enter to continue"
     assert state.approval_options == ["› 1. Yes, continue", "2. No, quit"]
+
+
+def test_prompt_state_marks_codex_working_status_as_busy() -> None:
+    text = """• Training is still compute-bound during eval, not idle.
+
+◦ Working (14m 16s • esc to interrupt) · 3 background terminals running · /ps to view · /stop to close
+
+› Use /skills to list available skills
+"""
+
+    state = prompt_state_from_text(text)
+
+    assert state.mode == "codex"
+    assert state.busy is True
+    assert state.prompt_text == "› Use /skills to list available skills"
